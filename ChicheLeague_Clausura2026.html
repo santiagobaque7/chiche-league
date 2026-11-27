@@ -4466,7 +4466,7 @@ body.home-active .top>.nav{display:none!important}
         <div id="scoresQuickSummary" class="scores-quick-summary"></div>
       </div>
       <div class="toolbar">
-        <span class="muted">Fecha</span><input id="roundInput" class="input" type="number" min="5" value="5" style="width:80px">
+        <label for="roundInput" id="roundInputLabel" class="muted">Fecha</label><input id="roundInput" class="input" type="number" min="5" value="5" style="width:80px"><select id="clausuraTableRound" class="select" hidden aria-label="Fecha de la tabla"></select>
         <input id="scoreSearch" class="input" placeholder="Buscar jugador, club o DT...">
         <select id="scoreResultFilter" class="select" style="min-width:120px"><option value="all">Todos</option><option value="played">Jugó</option><option value="no_play">No juega</option><option value="pending">Pendiente</option></select>
       </div>
@@ -4912,12 +4912,23 @@ const PLAYOFF_DEFAULT_OCTAVOS=[
   ['BOCA JUNIORS','IND. RIVADAVIA'],
   ['GIMNASIA LP',"NEWELL'S"]
 ].map(([home,away])=>({home,away}));
-function isPlayoffRound(rk){return CLOUD_LEAGUE_ID==='clausura-2026'&&['17','18'].includes(String(rk))}
-function playoffStage(rk){return String(rk)==='17'?'Octavos de final':String(rk)==='18'?'Cuartos de final':''}
+const CLAUSURA_PLAYOFF_STAGES={"17":"Octavos de final","18":"Cuartos de final"};
+const CLAUSURA_LAST_ROUND=18;
+function isPlayoffRound(rk){
+  return CLOUD_LEAGUE_ID==="clausura-2026"&&Object.hasOwn(CLAUSURA_PLAYOFF_STAGES,String(rk));
+}
+function roundLabel(rk){return isPlayoffRound(rk)?CLAUSURA_PLAYOFF_STAGES[rk]:`Fecha ${rk}`}
+function shortRoundLabel(rk){return isPlayoffRound(rk)?roundLabel(rk):`F${rk}`}
+function roundWithinSeason(rk){return CLOUD_LEAGUE_ID!=="clausura-2026"||Number(rk)<=CLAUSURA_LAST_ROUND}
+// Las rondas de cambios se guardan con la clave de la fecha que las habilitó.
+function transferTargetRound(baseRound){
+  const base=Number(baseRound),next=base+1;
+  return Number.isInteger(base)&&base>=firstRound()&&roundWithinSeason(next)?String(next):null;
+}
 function activeFixture(){
   const overrides=state?.fixtureByRound||{};
   if(CLOUD_LEAGUE_ID!=='clausura-2026')return overrides;
-  return {...FIXTURE_2026,'17':PLAYOFF_DEFAULT_OCTAVOS,'18':[],...overrides};
+  return Object.fromEntries(Object.entries({...FIXTURE_2026,'17':PLAYOFF_DEFAULT_OCTAVOS,'18':[],...overrides}).filter(([rk])=>roundWithinSeason(rk)));
 }
 
 const FORMATIONS={"4-4-2":{ARQ:1,DEF:4,VOL:4,DEL:2},"4-3-3":{ARQ:1,DEF:4,VOL:3,DEL:3},"3-4-3":{ARQ:1,DEF:3,VOL:4,DEL:3},"4-5-1":{ARQ:1,DEF:4,VOL:5,DEL:1},"3-5-2":{ARQ:1,DEF:3,VOL:5,DEL:2},"5-3-2":{ARQ:1,DEF:5,VOL:3,DEL:2},"3-3-4":{ARQ:1,DEF:3,VOL:3,DEL:4},"4-2-4":{ARQ:1,DEF:4,VOL:2,DEL:4},"5-2-3":{ARQ:1,DEF:5,VOL:2,DEL:3}};
@@ -5984,6 +5995,7 @@ function normalizeCloudState(){
     patchFedeFecha9OviedoTitular();patchTotaFecha10AguerreTitular();
     patchFecha11Alineaciones();migrateFecha11RiverSarmientoNormal();patchAlvaFecha8Captain();
     restoreBacoFecha13HistoricalPlayer();
+    reconcileQuarterfinalTransferRosters();
   }
 }
 
@@ -6290,7 +6302,7 @@ function loadState(){
   Object.keys(state.rounds||{}).forEach(rk=>{
     if(!Object.keys(state.rounds[rk]||{}).length){
       delete state.rounds[rk];
-      delete state.rosterHistory[rk];
+      if(!state.transferRounds?.[rk])delete state.rosterHistory[rk];
     }
   });
   if(state.lateJoin===undefined)state.lateJoin=null;
@@ -6299,6 +6311,7 @@ function loadState(){
     patchFedeFecha9OviedoTitular();patchTotaFecha10AguerreTitular();
     patchFecha11Alineaciones();migrateFecha11RiverSarmientoNormal();patchAlvaFecha8Captain();
     restoreBacoFecha13HistoricalPlayer();
+    reconcileQuarterfinalTransferRosters();
   }
     if(state.lateJoin){
       if(!Array.isArray(state.lateJoin.names)){
@@ -6365,10 +6378,10 @@ function rosterForRound(m,rk){
 function roundHasAnyData(rk){return Object.keys(state.rounds?.[String(rk)]||{}).length>0}
 function ensureRoundSnapshot(rk){
   rk=String(rk);
-  if(state.rosterHistory[rk])return;
-  const snap={};
-  state.participants.filter(m=>participantActiveInRound(m,rk)).forEach(m=>snap[m]=clone(state.confirmedTeams[m]||emptyRoster()));
-  state.rosterHistory[rk]=snap;
+  const snapshot=state.rosterHistory[rk] ||= {};
+  for(const m of state.participants.filter(m=>participantActiveInRound(m,rk))){
+    snapshot[m] ||= clone(state.confirmedTeams[m]||emptyRoster());
+  }
 }
 
 function modal(title,body,confirmLabel=null,confirmAction=null){
@@ -6422,7 +6435,7 @@ function renderHome(){
   if(state.phase==="confirmed"){
     const life=landingLifecycle(),round=life.round||competitionActiveRound();
     const label=life.mode==="live"?"En curso":life.mode==="closed"?"Finalizada":"Próxima";
-    el.textContent=`Fecha ${round} · ${label}`;
+    el.textContent=`${roundLabel(round)} · ${label}`;
   }else if(state.phase==="draft")el.textContent="Draft en curso";
   else el.textContent="Configuración del torneo";
   {
@@ -6524,7 +6537,7 @@ function populateBestFilters(){
   const teams=[...new Set((state.players||[]).map(p=>p.team).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"es")),ts=$("bestTeamFilter");
   if(ts){const old=ts.value;ts.innerHTML='<option value="">Todos los clubes</option>'+teams.map(t=>`<option value="${esc(t)}">${esc(t)}</option>`).join("");if(teams.includes(old))ts.value=old}
   const ms=$("bestManagerFilter");if(ms){const old=ms.value;ms.innerHTML='<option value="">Todos los DT</option>'+participantsAlphabetical(state.participants).map(m=>`<option value="${esc(m)}">${esc(m)}</option>`).join("");if(state.participants.includes(old))ms.value=old}
-  const rs=$("bestRoundFilter");if(rs){const old=rs.value,rounds=allRounds();rs.innerHTML='<option value="">Todas las fechas</option>'+rounds.map(r=>`<option value="${r}">Fecha ${r}</option>`).join("");if(rounds.includes(old))rs.value=old}
+  const rs=$("bestRoundFilter");if(rs){const old=rs.value,rounds=allRounds();rs.innerHTML='<option value="">Todas las fechas</option>'+rounds.map(r=>`<option value="${r}">${roundLabel(r)}</option>`).join("");if(rounds.includes(old))rs.value=old}
 }
 function bestPositionOrder(pos){return ({ARQ:0,DEF:1,VOL:2,DEL:3})[pos]??99}
 function bestPlayersFiltered(stats=null){
@@ -6919,7 +6932,7 @@ function clubInsightsHtml(manager){
     return `<div class="club-pos-row"><span class="pos pos-${pos}">${pos}</span><div class="club-pos-track"><i style="width:${width}%"></i></div><b>${value}</b></div>`;
   }).join("");
 
-  const lastMarket=s.market.lastRound?`F${s.market.lastRound} · ${esc(s.market.lastName)}`:"—";
+  const lastMarket=s.market.lastRound?`${shortRoundLabel(s.market.lastRound)} · ${esc(s.market.lastName)}`:"—";
 
   return `<div class="club-insights-grid">
     <div class="card club-insight-card">
@@ -6937,7 +6950,7 @@ function clubInsightsHtml(manager){
       <div class="cardhead"><h3>Récords</h3></div>
       <div class="club-insight-body club-record-list">
         <div><span>Jugador emblema</span><b>${esc(s.emblem?.name||"—")}</b><small>${s.emblem?`${s.emblem.total} pts`:""}</small></div>
-        <div><span>Mayor individual</span><b>${esc(s.maxSingle?.name||"—")}</b><small>${s.maxSingle?`${s.maxSingle.score} pts · F${s.maxSingle.round}`:""}</small></div>
+        <div><span>Mayor individual</span><b>${esc(s.maxSingle?.name||"—")}</b><small>${s.maxSingle?`${s.maxSingle.score} pts · ${shortRoundLabel(s.maxSingle.round)}`:""}</small></div>
         <div><span>Racha Top 3</span><b>${s.longestTop3}</b><small>fechas</small></div>
         <div><span>Fechas ganadas</span><b>${s.wins}</b></div>
       </div>
@@ -7124,7 +7137,7 @@ function renderClubPage(){
     <div class="club-stat"><strong>${summary.overallPosition?summary.overallPosition+"°":"—"}</strong><span>Posición general</span><small>${summary.playedRounds||0} fecha${summary.playedRounds===1?"":"s"} disputada${summary.playedRounds===1?"":"s"}</small></div>
     <div class="club-stat"><strong>${summary.total}</strong><span>Puntos totales</span><small>Acumulado del torneo</small></div>
     <div class="club-stat"><strong>${summary.average.toFixed(1).replace('.',',')}</strong><span>Promedio</span><small>Por fecha jugada</small></div>
-    <div class="club-stat"><strong>${best?best.points:"—"}</strong><span>Mejor fecha</span><small>${best?`F${best.round} · ${best.position?best.position+"°":"—"}`:"Sin datos"}</small></div>
+    <div class="club-stat"><strong>${best?best.points:"—"}</strong><span>Mejor fecha</span><small>${best?`${shortRoundLabel(best.round)} · ${best.position?best.position+"°":"—"}`:"Sin datos"}</small></div>
     <div class="club-stat"><strong>${worst?worst.points:"—"}</strong><span>Peor fecha</span><small>${worst?`F${worst.round} · ${worst.position?worst.position+"°":"—"}`:"Sin datos"}</small></div>
     <div class="club-stat"><strong>${money(summary.squadValue)}</strong><span>Valor del plantel</span><small>Capitán actual: ${esc(summary.captainName)}</small></div>
   </div>`;
@@ -7135,7 +7148,7 @@ function renderClubPage(){
 
   const latestHtml=`<div class="club-latest-grid">
     <div class="club-kpi-box">
-      <div class="club-series-head"><h4>Última fecha cargada</h4><span>${latest?`Fecha ${latest.round}`:"Sin datos"}</span></div>
+      <div class="club-series-head"><h4>Última fecha cargada</h4><span>${latest?roundLabel(latest.round):"Sin datos"}</span></div>
       <div class="club-kpi-inline"><strong>${latest?latest.points:"—"}</strong><small>Puntos</small></div>
       <div class="club-kpi-sub">${latest?`${latest.position?latest.position+"°":"—"} en la tabla de la fecha · ${latest.pending} pendiente${latest.pending===1?"":"s"}`:"Aún no se cargaron fechas para este DT."}</div>
       ${pointsRound?`<div class="club-meta-mini"><button class="btn" type="button" onclick="openClubPoints(decodeURIComponent('${encodeURIComponent(current)}'))">Ver puntajes</button></div>`:""}
@@ -7372,6 +7385,7 @@ function openLateParticipant(){
   if(state.phase!=="confirmed")return alert("Primero tienen que estar confirmados los equipos iniciales.");
   if(state.lateJoin)return alert("Ya hay una incorporación múltiple en curso.");
   const minRound=nextJoinRound();
+  if(!roundWithinSeason(minRound))return alert("El torneo termina en Cuartos de final.");
   modal(
     "Agregar participantes",
     `<div class="callout latejoin-note">Los nuevos participantes harán un mini-draft simultáneo, igual al draft inicial: se sortea el orden y cada uno realiza una elección por turno. Sólo estarán disponibles los jugadores que sigan libres.</div>
@@ -7389,7 +7403,8 @@ function openLateParticipant(){
       const norm=names.map(x=>low(x));
       if(new Set(norm).size!==names.length)return alert("No puede haber nombres repetidos dentro del grupo.");
       if(names.some(name=>state.participants.some(m=>low(m)===low(name))))return alert("Uno de los nombres ya pertenece a un participante del torneo.");
-      if(start<minRound)return alert(`La incorporación no puede ser anterior a la Fecha ${minRound}.`);
+      if(start<minRound)return alert(`La incorporación puede hacerse a partir de ${roundLabel(minRound)}.`);
+      if(!roundWithinSeason(start))return alert("El torneo termina en Cuartos de final.");
       const order=shuffleArray(names);
       state.lateJoin={names:[...names],order,startRound:start,turnIndex:0};
       names.forEach(name=>state.draftRosters[name]=emptyRoster());
@@ -7767,27 +7782,29 @@ function competitionActiveRound(){
   let target=firstRound();
   const scored=allRounds().map(Number).filter(Number.isFinite);
   if(scored.length)target=Math.max(target,...scored);
-  const completedTransfers=Object.entries(state.transferRounds||{})
-    .filter(([,tr])=>tr&&tr.done)
-    .map(([rk])=>Number(rk)+1)
-    .filter(Number.isFinite);
-  if(completedTransfers.length)target=Math.max(target,...completedTransfers);
+  const transferTargets=Object.keys(state.transferRounds||{})
+    .map(transferTargetRound).filter(Boolean).map(Number);
+  if(transferTargets.length)target=Math.max(target,...transferTargets);
   return target;
 }
 function syncCompetitionRoundContext(force=false){
   const target=competitionActiveRound();
   if(force||lastAutoCompetitionRound===null||target!==lastAutoCompetitionRound){
     if($("roundInput"))$("roundInput").value=String(target);
-    if($("formationRound"))$("formationRound").value=String(target);
-    if($("matchScoresRound"))$("matchScoresRound").value=String(target);
+    formationRoundOptions(String(target));
+    updateMatchScoresRoundOptions(String(target));
   }
   lastAutoCompetitionRound=target;
   return target;
 }
 function transferTargetRoundLabel(baseRound){
-  return `Fecha ${Number(baseRound)+1}`;
+  const target=transferTargetRound(baseRound);
+  return target?roundLabel(target):"";
 }
-function roundKey(){return String(Math.max(firstRound(),parseInt($("roundInput").value)||firstRound()))}
+function roundKey(){
+  const selected=Math.max(firstRound(),parseInt($("roundInput").value)||firstRound());
+  return String(roundWithinSeason(selected)?selected:CLAUSURA_LAST_ROUND);
+}
 function setScore(id,val,rkOverride=null,keepFixtureOpen=false){
   if(state.phase!=="confirmed"||!isCloudAdmin())return;
   const norm=normalizeScore(val);
@@ -7797,7 +7814,8 @@ function setScore(id,val,rkOverride=null,keepFixtureOpen=false){
     if(!keepFixtureOpen)renderMatchScores();
     return;
   }
-  const rk=String(rkOverride||roundKey());if(!state.rounds[rk])state.rounds[rk]={};
+  const rk=String(rkOverride||roundKey());if(!roundWithinSeason(rk))return;
+  if(!state.rounds[rk])state.rounds[rk]={};
   if(norm!=="")ensureRoundSnapshot(rk);
   if(norm==="")delete state.rounds[rk][id];else state.rounds[rk][id]=norm;
 
@@ -7814,7 +7832,7 @@ function setScore(id,val,rkOverride=null,keepFixtureOpen=false){
 
   if(Object.keys(state.rounds[rk]).length===0){
     delete state.rounds[rk];
-    delete state.rosterHistory[rk];
+    if(!state.transferRounds?.[rk])delete state.rosterHistory[rk];
   }
 
   persist();
@@ -7865,11 +7883,11 @@ function matchScoresRoundKey(){
   const el=$("matchScoresRound");
   return String(Math.max(firstRound(),parseInt(el?.value)||competitionActiveRound()));
 }
-function updateMatchScoresRoundOptions(){
+function updateMatchScoresRoundOptions(preferredRound=null){
   const sel=$("matchScoresRound");if(!sel)return;
-  const previous=sel.value,active=String(competitionActiveRound());
+  const previous=preferredRound||sel.value,active=String(competitionActiveRound());
   const rounds=fixtureRounds();
-  sel.innerHTML=rounds.map(r=>`<option value="${r}">${isPlayoffRound(r)?esc(playoffStage(r)+' · F'+r):'Fecha '+r}</option>`).join("");
+  sel.innerHTML=rounds.map(r=>`<option value="${r}">${roundLabel(r)}</option>`).join("");
   if(previous&&rounds.includes(previous))sel.value=previous;
   else if(rounds.includes(active))sel.value=active;
   else sel.value=rounds[0]||String(firstRound());
@@ -7902,7 +7920,7 @@ function roundHasStarted(rk){
 }
 function startedRounds(){
   return Object.keys(state.rounds||{})
-    .filter(r=>Number(r)>=firstRound()&&roundHasStarted(r))
+    .filter(r=>Number(r)>=firstRound()&&roundWithinSeason(r)&&roundHasStarted(r))
     .sort((a,b)=>Number(a)-Number(b));
 }
 function latestStartedRound(){
@@ -7919,6 +7937,10 @@ function landingLifecycle(){
   }
 
   const latest=latestStartedRound();
+  const active=String(competitionActiveRound());
+  if(Number(active)>Number(latest||0)&&!roundHasStarted(active)){
+    return {mode:"waiting",round:active,key:`waiting:${active}`};
+  }
 
   if(latest&&!roundComplete(latest)){
     return {mode:"live",round:String(latest),key:`live:${latest}`};
@@ -8324,7 +8346,7 @@ function previewScoresImport(){
   const rk=matchScoresRoundKey(),res=scoresImportParse($('scoresImportText').value,rk);
   scoresImportRound=rk;scoresImportPreview=res.rows;
   const ready=res.rows.filter(r=>r.apply).length,nj=res.rows.filter(r=>r.apply&&r.value==='NO JUEGA').length;
-  $('scoresImportInfo').textContent=`Fecha ${rk}: ${res.clubs.length} clubes reconocidos (${res.clubs.join(', ')}). ${ready} registros seleccionados, incluidos ${nj} NO JUEGA. ${res.warnings.join(' | ')} Revisá antes de guardar.`;
+  $('scoresImportInfo').textContent=`${roundLabel(rk)}: ${res.clubs.length} clubes reconocidos (${res.clubs.join(', ')}). ${ready} registros seleccionados, incluidos ${nj} NO JUEGA. ${res.warnings.join(' | ')} Revisá antes de guardar.`;
   $('scoresImportApply').style.display=ready?'inline-flex':'none';
   const body=res.rows.map((r,i)=>`<tr><td><input type="checkbox" ${r.apply?'checked':''} ${r.value===null?'disabled':''} onchange="scoresImportPreview[${i}].apply=this.checked"></td><td>${esc(r.team)}</td><td>${esc(r.name)}</td><td>${esc(r.manager)}</td><td>${esc(r.value===null?r.raw:r.value)}</td><td>${r.cap?(r.bonus===null?'Pendiente':esc(r.bonus)):'—'}</td><td>${esc(r.comment)}</td></tr>`).join('');
   $('scoresImportReview').innerHTML=`<table><thead><tr><th>Aplicar</th><th>Club</th><th>Jugador</th><th>DT</th><th>Gran DT</th><th>Clarín cap.</th><th>Revisión</th></tr></thead><tbody>${body}</tbody></table>`;
@@ -8335,7 +8357,7 @@ function applyScoresImport(){
   const rows=scoresImportPreview.filter(r=>r.apply&&(typeof r.value==='number'||r.value==='NO JUEGA'));if(!rows.length)return;
   const existing=rows.filter(r=>state.rounds?.[rk]?.[r.id]!==undefined).length;
   const nj=rows.filter(r=>r.value==='NO JUEGA').length;
-  if(!confirm(`Cargar ${rows.length} valores de fecha ${rk}, incluyendo ${nj} NO JUEGA (${existing} existentes se reemplazarán). ¿Confirmar?`))return;
+  if(!confirm(`Cargar ${rows.length} valores en ${roundLabel(rk)}, incluyendo ${nj} NO JUEGA (${existing} existentes se reemplazarán). ¿Confirmar?`))return;
   state.rounds ||= {};state.rounds[rk] ||= {};ensureRoundSnapshot(rk);ensureCaptainBonusState();
   for(const r of rows){
     state.rounds[rk][r.id]=r.value;
@@ -8346,7 +8368,7 @@ function applyScoresImport(){
     }
   }
   persist();scoresImportPreview=[];$('scoresImportApply').style.display='none';
-  $('scoresImportInfo').textContent=`Guardados ${rows.length} valores (${nj} NO JUEGA) en fecha ${rk}.`;
+  $('scoresImportInfo').textContent=`Guardados ${rows.length} valores (${nj} NO JUEGA) en ${roundLabel(rk)}.`;
   renderScores(false);renderResults();renderFormations();renderMatchScores();
 }
 // Importación segura: se comparan AMBOS clubes con el fixture de la fecha, nunca por orden de filas.
@@ -8421,7 +8443,7 @@ function previewFixtureImport(){
   const rk=matchScoresRoundKey(),parsed=fixtureImportParse($('fixtureImportText').value,rk);
   fixtureImportPreview=parsed.entries;fixtureImportRound=rk;
   const good=parsed.entries.filter(e=>e.good).length;
-  $('fixtureImportInfo').textContent=`Fecha ${rk}: ${good} coincidencias listas; ${parsed.entries.length-good} líneas para revisar. No se aplicó ningún cambio.`;
+  $('fixtureImportInfo').textContent=`${roundLabel(rk)}: ${good} coincidencias listas; ${parsed.entries.length-good} líneas para revisar. No se aplicó ningún cambio.`;
   $('fixtureImportApply').style.display=good?'inline-flex':'none';
   const box=$('fixtureImportReview');box.style.display='block';
   box.innerHTML='<table><thead><tr><th>Estado</th><th>Partido</th><th>Día</th><th>Hora</th></tr></thead><tbody>'+parsed.entries.map(e=>`<tr><td class="${e.good?'fixture-import-good':'fixture-import-bad'}">${e.good?'Listo':esc(e.problem)}</td><td>${esc(e.home+' – '+e.away)}</td><td>${esc(e.date||'—')}</td><td>${esc(e.time)}</td></tr>`).join('')+parsed.errors.map(e=>`<tr><td colspan="4" class="fixture-import-bad">${esc(e)}</td></tr>`).join('')+'</tbody></table>';
@@ -8432,7 +8454,7 @@ function applyFixtureImport(){
   if(!entries.length)return;
   const rk=matchScoresRoundKey();
   if(fixtureImportRound!==rk){alert("Cambiaste de fecha después de analizar. Volvé a analizar el texto.");return;}
-  if(!confirm(`Se actualizarán ${entries.length} partidos de la fecha ${rk}. ¿Confirmás?`))return;
+  if(!confirm(`Se actualizarán ${entries.length} partidos de ${roundLabel(rk)}. ¿Confirmás?`))return;
   state.matchSchedules ||= {};state.matchSchedules[rk] ||= {};
   for(const e of entries)state.matchSchedules[rk][e.index]={date:e.date,time:e.time};
   persist();
@@ -8440,7 +8462,7 @@ function applyFixtureImport(){
   // Renderiza sin destruir la confirmación, deja claro cuántos se importaron.
   renderMatchScores();
   panel.style.display='block';
-  $('fixtureImportInfo').textContent=`Guardados ${entries.length} partidos de la fecha ${rk} en esta copia local.`;
+  $('fixtureImportInfo').textContent=`Guardados ${entries.length} partidos de ${roundLabel(rk)} en esta copia local.`;
   $('fixtureImportApply').style.display='none';fixtureImportPreview=[];
 }
 function renderMatchScores(){
@@ -8460,12 +8482,12 @@ function renderMatchScores(){
     managerFilter?`DT: ${managerFilter}`:"",
     teamFilter?`Equipo: ${teamFilter}`:""
   ].filter(Boolean);
-  if($("matchScoresModeText"))$("matchScoresModeText").textContent=(isCloudAdmin()?"Administrador · ":"Vista pública · ")+`Fecha ${rk} · `+(activeFilters.length?`filtrado por ${activeFilters.join(" · ")}.`:(isCloudAdmin()?"resultados y puntajes de esta copia local.":"solo lectura."));
+  if($("matchScoresModeText"))$("matchScoresModeText").textContent=(isCloudAdmin()?"Administrador · ":"Vista pública · ")+`${roundLabel(rk)} · `+(activeFilters.length?`filtrado por ${activeFilters.join(" · ")}.`:(isCloudAdmin()?"resultados y puntajes de esta copia local.":"solo lectura."));
 
   const list=$("matchFixtureList");
   if(!list)return;
-  renderPlayoffFixtureEditor(rk);
-   if(!games.length){list.innerHTML='<div class="emptybox">'+(isPlayoffRound(rk)?'Todavía no se cargaron los cruces de '+playoffStage(rk).toLowerCase()+'. El administrador puede agregarlos desde «Editar cruces».':'No hay fixture cargado para esta fecha.')+'</div>';return;}
+  if(typeof renderPlayoffFixtureEditor==="function")renderPlayoffFixtureEditor(rk);
+   if(!games.length){list.innerHTML='<div class="emptybox">'+(isPlayoffRound(rk)?'Todavía no se cargaron los cruces de '+roundLabel(rk).toLowerCase()+'. El administrador puede agregarlos desde «Editar cruces».':'No hay fixture cargado para esta fecha.')+'</div>';return;}
 
   const visibleGames=games
     .map((g,i)=>({g,i}))
@@ -8544,7 +8566,17 @@ function handleScoreInputKey(event,id,input){
 }
 
 function renderScores(resetFocus=true){
-  if($("scoresModeText"))$("scoresModeText").textContent=(isCloudAdmin()?"Administrador · ":"Vista pública · ")+`Fecha activa ${roundKey()} · `+(isCloudAdmin()?"cambios guardados localmente.":"no se conecta a Supabase.");
+  const tableRound=$("clausuraTableRound"),roundInput=$("roundInput");
+  const clausura=CLOUD_LEAGUE_ID==="clausura-2026";
+  tableRound.hidden=!clausura;
+  roundInput.hidden=clausura;
+  $("roundInputLabel").htmlFor=clausura?"clausuraTableRound":"roundInput";
+  if(clausura){
+    const rounds=fixtureRounds();
+    tableRound.innerHTML=rounds.map(r=>`<option value="${r}">${roundLabel(r)}</option>`).join("");
+    tableRound.value=roundKey();
+  }
+  if($("scoresModeText"))$("scoresModeText").textContent=(isCloudAdmin()?"Administrador · ":"Vista pública · ")+`${roundLabel(roundKey())} · `+(isCloudAdmin()?"cambios guardados localmente.":"no se conecta a Supabase.");
   const locked=state.phase!=="confirmed";$("scoresLocked").style.display=locked?"block":"none";$("scoresArea").style.display=locked?"none":"grid";if(locked)return;
   const rk=roundKey(),q=low($("scoreSearch").value),vals=state.rounds[rk]||{},resultFilter=$("scoreResultFilter")?.value||"all";
   const rows=getConfirmedPlayerRows(rk).filter(x=>{
@@ -8610,7 +8642,7 @@ function calcTeamRound(m,rk,{includeGeneralOnly=false}={}){
 
   return {total,subs,pending};
 }
-function allRounds(){return Object.keys(state.rounds).filter(k=>Object.keys(state.rounds[k]||{}).length).sort((a,b)=>Number(a)-Number(b))}
+function allRounds(){return Object.keys(state.rounds).filter(k=>roundWithinSeason(k)&&Object.keys(state.rounds[k]||{}).length).sort((a,b)=>Number(a)-Number(b))}
 function updateRoundOptions(){}
 
 let generalRankingExpandedManagers=(()=>{
@@ -8695,7 +8727,7 @@ function generalHistoryHtml(manager){
       <span>Fecha</span><span>Puntos</span><span>Posición</span><span></span>
     </div>
     ${history.map(x=>`<button type="button" class="general-history-row" onclick="event.stopPropagation();openGeneralRoundFormation(decodeURIComponent('${encodeURIComponent(manager)}'),'${x.round}')">
-      <span><b>Fecha ${x.round}</b>${x.complete?"":'<small>En curso</small>'}</span>
+      <span><b>${roundLabel(x.round)}</b>${x.complete?"":'<small>En curso</small>'}</span>
       <span class="general-history-points">${x.points}</span>
       <span class="general-history-position">${x.position?`${x.position}°`:"—"}</span>
       <span class="general-history-arrow">→</span>
@@ -8712,7 +8744,7 @@ function generalRankingRows(){
 }
 function renderRankingTables(roundTbodyId,generalTbodyId,titleId,rk){
   cleanGeneralExpandedManagers();
-  if($(titleId))$(titleId).textContent=`Tabla · Fecha ${rk}`;
+  if($(titleId))$(titleId).textContent=`Tabla · ${roundLabel(rk)}`;
   const roundRows=roundRankingRows(rk);
   $(roundTbodyId).innerHTML=roundRows.length?roundRows.map((x,i)=>`<tr><td class="ranknum">${i+1}</td><td class="name">${esc(x.m)}</td><td><b>${x.total}</b></td><td>${x.subs}</td><td>${x.pending}</td></tr>`).join(""):`<tr><td colspan="5" class="muted" style="text-align:center">Todavía no hay puntajes cargados.</td></tr>`;
 
@@ -8751,11 +8783,11 @@ function renderDb(){
 
 
 function formationTeamsObject(){return state.phase==="confirmed"?state.confirmedTeams:state.draftRosters}
-function formationRoundOptions(){
-  const previous=$("formationRound").value,current=String(Math.max(firstRound(),parseInt($("roundInput")?.value)||competitionActiveRound()));
+function formationRoundOptions(preferredRound=null){
+  const previous=preferredRound||$("formationRound").value,current=roundKey();
   const active=String(competitionActiveRound());
   const opts=roundsDescending([...new Set([...allRounds().filter(r=>Number(r)>=firstRound()),current,active])]);
-  $("formationRound").innerHTML=opts.map(r=>`<option value="${r}">Fecha ${r}</option>`).join("");
+  $("formationRound").innerHTML=opts.map(r=>`<option value="${r}">${roundLabel(r)}</option>`).join("");
   if(previous&&opts.includes(previous))$("formationRound").value=previous;
   else $("formationRound").value=current;
 }
@@ -8814,7 +8846,7 @@ function editableFormationRoster(m,rk){
 function editableFormationTarget(m,rk){
   if(state.phase==="draft")return state.draftRosters[m];
   rk=String(rk);
-  if(Number(rk)<Number(competitionActiveRound())){
+  if(state.transferRounds?.[rk]||Number(rk)<Number(competitionActiveRound())){
     state.rosterHistory ||= {}; state.rosterHistory[rk] ||= {};
     if(!state.rosterHistory[rk][m])state.rosterHistory[rk][m]=clone(rosterForRound(m,rk));
     return state.rosterHistory[rk][m];
@@ -9017,14 +9049,14 @@ function renderFormations(){
   if(selectedFormationPlayer&&(selectedFormationPlayer.m!==m||selectedFormationPlayer.rk!==String(rk)))selectedFormationPlayer=null;
   if(!participantActiveInRound(m,rk)){
     const rosterTitleInactive=`Plantel de ${esc(m)} <span class="muted" style="font-size:13px;font-weight:700">· ${money(rosterBudget(state.phase==="draft"?(state.draftRosters[m]||emptyRoster()):(state.confirmedTeams[m]||emptyRoster())) )}</span>`;
-    $("formationRosterTitle").innerHTML=rosterTitleInactive;$("formationNameBadge").textContent=`Desde F${participantStartRound(m)}`;$("fieldTeamName").textContent=m;$("fieldRoundLabel").textContent=`Fecha ${rk}`;
+    $("formationRosterTitle").innerHTML=rosterTitleInactive;$("formationNameBadge").textContent=`Desde F${participantStartRound(m)}`;$("fieldTeamName").textContent=m;$("fieldRoundLabel").textContent=roundLabel(rk);
     if($("formationSummary"))$("formationSummary").innerHTML="";
-    $("formationRosterList").innerHTML=`<div class="emptybox">${esc(m)} todavía no participaba del torneo en la Fecha ${rk}. Se incorporó en la Fecha ${participantStartRound(m)}.</div>`;
+    $("formationRosterList").innerHTML=`<div class="emptybox">${esc(m)} todavía no participaba del torneo en ${roundLabel(rk)}. Se incorporó en ${roundLabel(participantStartRound(m))}.</div>`;
     ["ARQ","DEF","VOL","DEL"].forEach(pos=>$(`field${pos}`).innerHTML="");$("fieldBench").innerHTML="";return;
   }
   const r=editableFormationRoster(m,rk);
   $("formationRosterTitle").innerHTML=`Plantel de ${esc(m)} <span class="muted" style="font-size:13px;font-weight:700">· ${money(rosterBudget(r))}</span>`;$("formationNameBadge").textContent=r.formation||"—";$("fieldTeamName").textContent=m;
-  $("fieldRoundLabel").textContent=`Fecha ${rk}${formationEditable(m,rk)?" · editable":Number(rk)<Number(competitionActiveRound())?" · histórica":""}`;
+  $("fieldRoundLabel").textContent=`${roundLabel(rk)}${formationEditable(m,rk)?" · editable":Number(rk)<Number(competitionActiveRound())?" · histórica":""}`;
   const captainPlayer=player(r.captain);
   const roundCalc=state.phase==="confirmed"?calcTeamRound(m,rk):null;
   if($("formationSummary"))$("formationSummary").innerHTML=[
@@ -9073,6 +9105,8 @@ function transferMaxDraws(tr,m){
   return Math.max(1,Math.ceil((n-idx)/2));
 }
 function initTransferState(rk){
+  if(!transferTargetRound(rk)||state.transferRounds[rk])return null;
+  ensureRoundSnapshot(rk);
   const order=transferRanking(rk),statuses={};
   order.forEach(m=>statuses[m]="pending");
   state.transferRounds[rk]={
@@ -9090,7 +9124,80 @@ function initTransferState(rk){
     outPlayer:null,
     done:false
   };
+  syncCompetitionRoundContext();
   persist();return state.transferRounds[rk];
+}
+function sameRosterPicks(roster,picks){
+  return roster?.picks?.length===picks.length&&picks.every(id=>roster.picks.includes(id));
+}
+function reconcileQuarterfinalTransferRosters(){
+  if(CLOUD_LEAGUE_ID!=="clausura-2026")return;
+  const base=String(CLAUSURA_LAST_ROUND-1),target=transferTargetRound(base);
+  const tr=state.transferRounds?.[base];
+  if(!tr)return;
+
+  // Revertir el historial de esta ronda sobre copias del plantel vigente.
+  const before={},affected=new Set();
+  for(const [manager,roster] of Object.entries(state.confirmedTeams)){
+    before[manager]=[...roster.picks];
+  }
+  for(const ev of [...(tr.history||[])].reverse()){
+    if(ev.type!=="change"&&ev.type!=="forced")continue;
+    const incoming=Number(ev.inPlayerId),outgoing=Number(ev.outPlayerId);
+    const picks=before[ev.manager],index=picks?.indexOf(incoming)??-1;
+    const victim=ev.stolenFrom||ev.sourceOwner;
+    if(index<0||!player(outgoing))return;
+    picks.splice(index,1);
+    // Al revertir el robo, la incorporación vuelve a su dueño original.
+    if(ev.type==="change"){
+      if(picks.includes(outgoing))return;
+      picks.splice(index,0,outgoing);
+    }
+    if(victim){
+      if(!before[victim]||before[victim].includes(incoming))return;
+      before[victim].push(incoming);
+      affected.add(victim);
+    }
+    affected.add(ev.manager);
+  }
+  if(!affected.size)return;
+
+  const baseSnapshot=state.rosterHistory[base] ||= {};
+  const targetSnapshot=state.rosterHistory[target];
+  for(const manager of affected){
+    const picks=before[manager],live=state.confirmedTeams[manager],stored=baseSnapshot[manager];
+    if(!sameRosterPicks(stored,picks)){
+      const prior=state.rosterHistory[String(Number(base)-1)]?.[manager];
+      // Mantener la formación registrada cuando el plantel ya es correcto.
+      // Si se perdió, usar los roles conocidos y reequilibrar el plantel.
+      const known=stored||prior||live;
+      let repaired;
+      if(sameRosterPicks(prior,picks)&&!stored){
+        repaired=clone(prior);
+      }else{
+        const roles={...prior?.roles,...known.roles};
+        const bonuses=state.captainBonuses?.[base]||{};
+        const captain=picks.find(id=>Object.hasOwn(bonuses,id))??known.captain;
+        repaired=rebalanceTransferRoster({
+          picks,roles,captain:picks.includes(captain)?captain:null,formation:known.formation
+        },roles,known.formation);
+      }
+      if(repaired){
+        baseSnapshot[manager]=repaired;
+        cloudStateNeedsMigrationSave=true;
+      }
+    }
+    if(targetSnapshot?.[manager]&&!sameRosterPicks(targetSnapshot[manager],live.picks)){
+      targetSnapshot[manager]=clone(live);
+      cloudStateNeedsMigrationSave=true;
+    }
+  }
+  for(const manager of state.participants){
+    if(!affected.has(manager)&&participantActiveInRound(manager,base)&&!baseSnapshot[manager]){
+      baseSnapshot[manager]=clone(state.confirmedTeams[manager]||emptyRoster());
+      cloudStateNeedsMigrationSave=true;
+    }
+  }
 }
 function normalizeTransferRound(tr){
   if(!tr)return null;
@@ -9331,7 +9438,7 @@ function transferOrderMarkup(tr){
 }
 
 function transferHistoryRounds(){
-  const rounds=new Set(Object.keys(state.transferRounds||{}).filter(r=>Number(r)>=firstRound()));
+  const rounds=new Set(Object.keys(state.transferRounds||{}).filter(r=>Number(r)>=firstRound()&&transferTargetRound(r)));
   if(state.historyCorrections?.frigoSilvaDiLollo?.['15'])rounds.add('15');
   return roundsDescending([...rounds]);
 }
@@ -9499,7 +9606,7 @@ function renderTransferHistory(){
   });
 
   box.innerHTML=grouped.map(group=>{
-    const dateTitle=`Fecha ${Number(group.rk)+1}`;
+    const dateTitle=transferTargetRoundLabel(group.rk);
     const body=group.rows.map(({ev})=>{
       if(ev.type==='incident')return `<div class="transfer-ledger-row" style="grid-template-columns:minmax(115px,0.25fr) 1fr;align-items:center;gap:12px">
         <div class="transfer-ledger-manager">${esc(ev.manager)}<small style="color:#f3b45b">Incidente · sin cambio</small></div>
@@ -9657,30 +9764,39 @@ function renderTransferPage(){
   renderTransferHistory();
 
   const previous=$("transferRoundSelect").value;
-  const rounds=roundsDescending(allRounds().filter(r=>Number(r)>=firstRound()));
+  const rounds=roundsDescending([...new Set([...allRounds(),...Object.keys(state.transferRounds)])].filter(transferTargetRound));
   $("transferRoundSelect").innerHTML=rounds.map(r=>`<option value="${r}">${transferTargetRoundLabel(r)}</option>`).join("");
+  const open=rounds.find(r=>state.transferRounds[r]&&!state.transferRounds[r].done);
   if(previous&&rounds.includes(previous))$("transferRoundSelect").value=previous;
+  else if(open)$("transferRoundSelect").value=open;
+  const seasonComplete=!open&&CLOUD_LEAGUE_ID==="clausura-2026"&&roundComplete(String(CLAUSURA_LAST_ROUND));
+  $("startTransferRound").disabled=!isCloudAdmin()||seasonComplete;
   if(!rounds.length){
-    $("transferStatus").textContent="Todavía no hay fechas cargadas desde la Fecha 5.";
+    $("transferStatus").textContent=seasonComplete?"El torneo terminó en Cuartos de final.":"Todavía no hay fechas cargadas para iniciar cambios.";
     $("transferArea").style.display="none";return;
   }
   const rk=$("transferRoundSelect").value||rounds[0],tr=normalizeTransferRound(state.transferRounds[rk]);
-  if(!roundComplete(rk)){
-    $("transferStatus").textContent=`La Fecha ${rk} todavía no tiene todos los puntajes cargados. Los cambios previos a la Fecha ${Number(rk)+1} permanecen bloqueados.`;
+  const targetLabel=transferTargetRoundLabel(rk);
+  if(seasonComplete){
+    $("transferStatus").textContent="El torneo terminó en Cuartos de final.";
+    $("transferArea").style.display="none";return;
+  }
+  if(!tr&&!roundComplete(rk)){
+    $("transferStatus").textContent=`${roundLabel(rk)} todavía tiene puntajes pendientes. Los cambios para ${targetLabel} permanecen bloqueados.`;
     $("transferArea").style.display="none";return;
   }
   if(!tr){
-    $("transferStatus").textContent=`Fecha ${rk} completa. Podés iniciar los cambios previos a la Fecha ${Number(rk)+1}.`;
+    $("transferStatus").textContent=`${roundLabel(rk)} · puntajes completos. Podés iniciar los cambios para ${targetLabel}.`;
     $("transferArea").style.display="none";return;
   }
   if(tr.done){
-    $("transferStatus").innerHTML=`Los cambios previos a la Fecha ${Number(rk)+1} ya terminaron. <b>Todos los planteles quedaron cerrados para la próxima fecha.</b>`;
+    $("transferStatus").innerHTML=`Los cambios para ${targetLabel} ya terminaron. <b>Todos los planteles quedaron cerrados para la próxima fecha.</b>`;
     $("transferArea").style.display="none";return;
   }
 
   const m=currentTransferManager(tr),forced=tr.forced?.[m],limit=transferTurnLimit(m,tr);
   $("transferArea").style.display="grid";
-  $("transferStatus").innerHTML=`Cambios previos a la Fecha ${Number(rk)+1}. Turno de <b>${esc(m)}</b>${forced?` · <span class="badge red">reemplazo obligatorio</span>`:""}.`;
+  $("transferStatus").innerHTML=`Cambios para ${targetLabel}. Turno de <b>${esc(m)}</b>${forced?` · <span class="badge red">reemplazo obligatorio</span>`:""}.`;
   $("transferTurnTitle").textContent=`Turno de ${m}`;
   $("transferOrderText").innerHTML=transferOrderMarkup(tr);
 
@@ -9709,12 +9825,16 @@ function latestCompletedRoundForTransfers(){
 function startTransferRound(){
   if(!isCloudAdmin())return alert("Sólo el administrador puede iniciar cambios.");
   const rk=$("transferRoundSelect").value;
-  if(!rk||!roundComplete(rk))return;
-  const latest=latestCompletedRoundForTransfers();
-  if(!state.transferRounds[rk]&&rk!==latest)return alert(`Sólo se pueden iniciar cambios para la próxima fecha correspondiente a la última fecha finalizada (cambios previos a Fecha ${Number(latest)+1}). Las anteriores quedan como historial.`);
-  if(state.transferRounds[rk]&&!state.transferRounds[rk].done)return renderTransferPage();
+  if(!rk||!transferTargetRound(rk))return;
   if(state.transferRounds[rk]?.done)return alert("La ronda de cambios de esta fecha ya está finalizada.");
-  initTransferState(rk);renderTransferPage();
+  if(state.transferRounds[rk])return renderTransferPage();
+  if(!roundComplete(rk))return;
+  const latest=latestCompletedRoundForTransfers(),target=transferTargetRound(latest);
+  if(!target)return alert("El torneo terminó en Cuartos de final.");
+  if(rk!==latest)return alert(`La última fecha completa habilita cambios para ${roundLabel(target)}.`);
+  if(Object.values(state.transferRounds).some(tr=>tr&&!tr.done))return alert("Primero completá la ronda de cambios abierta.");
+  initTransferState(rk);
+  renderTransferPage();renderFormations();renderScores(false);renderMatchScores();
 }
 function drawTransferClub(){
   if(!isCloudAdmin())return;
@@ -9849,6 +9969,14 @@ function finishTransferCommit(m,tr,simulated,inP,owner,forced){
   state.confirmedTeams[m]=simulated;
 
   if(owner&&owner!==m)registerTransferVictim(owner,inP,tr);
+
+  // Si el destino ya tenía una instantánea (por puntajes o edición manual),
+  // actualizar sólo los planteles afectados y conservar la fecha de origen.
+  const targetSnapshot=state.rosterHistory?.[transferTargetRound(tr.round)];
+  if(targetSnapshot){
+    targetSnapshot[m]=clone(state.confirmedTeams[m]);
+    if(owner&&owner!==m)targetSnapshot[owner]=clone(state.confirmedTeams[owner]);
+  }
 
   tr.history=tr.history||[];
   tr.history.push({type:forced?"forced":"change",manager:m,outPlayerId:outgoingId||null,outPlayerName:forced?.playerName||outgoing?.name||"",outPlayerTeam:outgoing?.team||"",inPlayerId:inP.id,inPlayerName:inP.name,inPlayerTeam:inP.team||activeClub||"",club:activeClub||inP.team,sourceOwner:(owner&&owner!==m)?owner:"",wasFree:!(owner&&owner!==m),stolenFrom:(owner&&owner!==m)?owner:"",formation:simulated.formation||"",at:new Date().toISOString()});
@@ -10011,7 +10139,11 @@ $("manager").onchange=()=>{
   state.draftTurn={manager:null,club:null};persist();loadManager();
 };$("randomOrder").onclick=randomizeDraftOrder;$("drawDraftClubList").onclick=drawDraftClub;$("nextManager").onclick=nextManager;$("resetDraft").onclick=resetDraft;$("formation").onchange=changeFormation;$("finalizeDraft").onclick=finalizeDraft;$("cancelLateJoin").onclick=cancelLateJoin;$("reopenDraft").onclick=reopenDraft;
 ["search","posFilter","availFilter"].forEach(id=>$(id).addEventListener(id==="search"?"input":"change",renderPlayers));
-$("roundInput").onchange=()=>{renderScores();renderResults()};$("scoreSearch").oninput=()=>renderScores(false);$("scoreResultFilter").onchange=()=>renderScores(false);
+$("roundInput").onchange=()=>{renderScores();renderResults()};
+$("clausuraTableRound").onchange=()=>{
+  $("roundInput").value=$("clausuraTableRound").value;
+  $("roundInput").onchange();
+};$("scoreSearch").oninput=()=>renderScores(false);$("scoreResultFilter").onchange=()=>renderScores(false);
 $("matchScoresRound").onchange=renderMatchScores;
 $("matchManagerFilter").onchange=renderMatchScores;
 $("matchTeamFilter").onchange=renderMatchScores;
@@ -10650,8 +10782,8 @@ setTimeout(initCloud,80);
   }
   const date=$q('#roundInput');if(date){
     date.title='Fecha de la tabla';date.setAttribute('aria-label','Fecha de la tabla');
-    const keys=Object.keys(state?.rounds||{}).filter(k=>Object.keys(state.rounds[k]||{}).length>0).map(Number);
-    if(keys.length){date.value=String(Math.max(...keys));if(typeof renderScores==='function')renderScores();}
+    date.value=String(competitionActiveRound());
+    if(typeof renderScores==='function')renderScores();
    }
  }
  function fixtureNav(){
@@ -10660,10 +10792,10 @@ setTimeout(initCloud,80);
   function rounds(){return $qa('option',sel).map(o=>o.value).filter(Boolean)}
   function sync(){
    const ids=rounds(),i=ids.indexOf(sel.value);
-   current.innerHTML=(typeof isPlayoffRound==='function'&&isPlayoffRound(sel.value)?(sel.value==='17'?'OCTAVOS':'CUARTOS')+' · F'+sel.value:'FECHA '+(sel.value||'—'))+' <span aria-hidden="true">▾</span>';
+   current.innerHTML=roundLabel(sel.value||'—')+' <span aria-hidden="true">▾</span>';
    prev.disabled=i<=0;next.disabled=i<0||i>=ids.length-1;
    picker.innerHTML='';
-   for(const id of ids){const b=document.createElement('button');b.type='button';b.textContent=(typeof isPlayoffRound==='function'&&isPlayoffRound(id)?playoffStage(id)+' · F'+id:'Fecha '+id);b.className=id===sel.value?'active':'';b.setAttribute('aria-current',id===sel.value?'true':'false');b.onclick=()=>choose(id);picker.append(b)}
+   for(const id of ids){const b=document.createElement('button');b.type='button';b.textContent=roundLabel(id);b.className=id===sel.value?'active':'';b.setAttribute('aria-current',id===sel.value?'true':'false');b.onclick=()=>choose(id);picker.append(b)}
   }
   function choose(id){if(!rounds().includes(String(id)))return;
    sel.value=String(id);picker.hidden=true;current.setAttribute('aria-expanded','false');
@@ -10711,11 +10843,12 @@ setTimeout(initCloud,80);
   const lead=$q('#transfers>.preview-section-lead');if(!lead)return;
   const line=document.createElement('div');line.className='ux-market-summary';lead.after(line);
   function update(){
-   const entries=Object.values(state?.transferRounds||{});
+   const rounds=Object.keys(state?.transferRounds||{}).filter(transferTargetRound);
+   const entries=rounds.map(r=>state.transferRounds[r]);
    const done=entries.filter(r=>r?.done).length;
    const hist=entries.reduce((n,r)=>n+(r?.history?.length||0),0);
-   const last=entries.map(r=>Number(r?.round||0)).filter(Boolean).sort((a,b)=>b-a)[0];
-   line.innerHTML=`<span><b>${done}</b> rondas cerradas</span><span><b>${hist}</b> movimientos registrados</span><span>Última ronda: <b>${last?`previa a F${last+1}`:'sin actividad'}</b></span>`;
+   const last=roundsDescending(rounds)[0];
+   line.innerHTML=`<span><b>${done}</b> rondas cerradas</span><span><b>${hist}</b> movimientos registrados</span><span>Última ronda: <b>${last?transferTargetRoundLabel(last):'sin actividad'}</b></span>`;
   }
   $qa('.top>.nav button[data-page="transfers"],#home .home-module-card[data-home-page="transfers"]').forEach(b=>b.addEventListener('click',()=>setTimeout(update,0)));
   update();
@@ -10905,7 +11038,7 @@ setTimeout(initCloud,80);
          const actions=items.filter(x=>x.ev.type!=='pass').length;
          const passes=items.filter(x=>x.ev.type==='pass').length;
          const body=items.length?items.map(({rk,ev})=>{
-           const label=`F${Number(rk)+1}`;
+           const label=transferTargetRoundLabel(rk);
            if(ev.type==='pass')return `<div class="ux-history-manager-move"><span class="ux-f">${label}</span><span>Sin cambios en su turno</span></div>`;
            const into=ev.inPlayerName||'—',out=ev.outPlayerName||'—';
            const victim=ev.stolenFrom||ev.sourceOwner;
@@ -11925,7 +12058,7 @@ function editFormationScore(id){
   const rk=String($('formationRound').value),m=$('formationManager').value;
   if(!formationEditable(m,rk))return;
   const p=player(id),value=state.rounds?.[rk]?.[id];
-  const text=prompt('Puntaje de '+(p?.name||id)+' · Fecha '+rk+'\nNúmero, NJ (No juega), o vacío para quitar el puntaje:',typeof value==='number'?String(value):value==='NO JUEGA'?'NJ':'');
+  const text=prompt('Puntaje de '+(p?.name||id)+' · '+roundLabel(rk)+'\nNúmero, NJ (No juega), o vacío para quitar el puntaje:',typeof value==='number'?String(value):value==='NO JUEGA'?'NJ':'');
   if(text===null)return;
   setScore(id,text,rk);
 }
@@ -11944,7 +12077,7 @@ function editFormationCaptainBonus(id){
   }
   const p=player(id),current=captainBonusRaw(rk,id);
   const answer=prompt(
-    `Bonus Clarín de ${p?.name||id} · Fecha ${rk}\nIngresá la calificación adicional (número). Dejá el campo vacío para quitarla:`,
+    `Bonus Clarín de ${p?.name||id} · ${roundLabel(rk)}\nIngresá la calificación adicional (número). Dejá el campo vacío para quitarla:`,
     typeof current==='number'?String(current):''
   );
   if(answer===null)return;
@@ -11980,7 +12113,7 @@ function refreshRankingProgress(){
   const palette=['#62b2fc','#ffcc65','#ec7777','#8cdbb0','#c7a0f6','#72ced4','#f3a76d','#a4c95a','#f08bc1','#93a8f7'];
   let svg=`<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="Carrera por el título: posiciones de todos los DT por fecha" style="width:100%;height:auto;display:block">`;
   for(let i=1;i<=managers.length;i++){svg+=`<line x1="${pad.left}" y1="${y(i)}" x2="${w-pad.right}" y2="${y(i)}" stroke="#263c4f" stroke-width="1"/><text x="${pad.left-10}" y="${y(i)+4}" fill="#92a8bd" text-anchor="end" font-size="11">${i}°</text>`}
-  rounds.forEach((r,i)=>svg+=`<text x="${x(i)}" y="${h-7}" text-anchor="middle" font-size="11" fill="#9bb2c9">F${r}</text>`);
+  rounds.forEach((r,i)=>svg+=`<text x="${x(i)}" y="${h-7}" text-anchor="middle" font-size="11" fill="#9bb2c9">${isPlayoffRound(r)?(r==='17'?'Octavos':'Cuartos'):shortRoundLabel(r)}</text>`);
   managers.forEach((m,j)=>{let pts=[];rounds.forEach((r,i)=>{const rank=snapshots[i].get(m);if(rank)pts.push(`${x(i)},${y(rank)}`)});if(pts.length)svg+=`<polyline points="${pts.join(' ')}" fill="none" stroke="${palette[j%palette.length]}" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>`});
   // Etiquetas identificadoras distribuidas a lo largo de segmentos intermedios.
   // Se ubican sobre las propias líneas para no depender solo de la leyenda inferior.
@@ -12569,7 +12702,7 @@ function renderPlayoffFixtureEditor(rk){
   host.style.display=visible?'block':'none';
   if(!visible){host.dataset.round='';return;}
   const title=document.getElementById('playoffEditorTitle');
-  if(title)title.textContent='Fixture · '+playoffStage(rk)+' (Fecha '+rk+')';
+  if(title)title.textContent='Fixture · '+roundLabel(rk);
   if(host.dataset.round!==String(rk)){
     host.dataset.round=String(rk);
     document.getElementById('playoffEditorBody').hidden=true;
@@ -12633,7 +12766,7 @@ function savePlayoffFixtureEditor(){
     alert('No se pueden modificar los cruces porque ya hay resultados o puntajes de esa fecha. Solo podés cambiar días y horarios.');return;
   }
   if(!after.length&&!confirm('No hay ningún cruce cargado. ¿Querés guardar el fixture vacío?'))return;
-  if(!confirm(`Guardar ${after.length} partido${after.length===1?'':'s'} de ${playoffStage(rk)} (Fecha ${rk})?`))return;
+  if(!confirm(`Guardar ${after.length} partido${after.length===1?'':'s'} de ${roundLabel(rk)}?`))return;
   state.fixtureByRound ||= {};
   state.fixtureByRound[rk]=after;
   state.matchSchedules ||= {};
@@ -12641,7 +12774,7 @@ function savePlayoffFixtureEditor(){
   persist();
   document.getElementById('playoffEditorBody').hidden=true;
   renderMatchScores();
-  document.getElementById('playoffEditorMessage').textContent='Fixture guardado para la Fecha '+rk+'.';
+  document.getElementById('playoffEditorMessage').textContent='Fixture guardado para '+roundLabel(rk)+'.';
   document.getElementById('playoffEditorToggle').setAttribute('aria-expanded','false');
   document.getElementById('playoffEditorToggle').textContent='Editar cruces';
 }
